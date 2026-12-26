@@ -1,0 +1,253 @@
+diff --git a/src/applications/model/rdma-client.cc b/src/applications/model/rdma-client.cc
+index 51e2532..2f84b02 100644
+--- a/src/applications/model/rdma-client.cc
++++ b/src/applications/model/rdma-client.cc
+@@ -88,6 +88,11 @@ RdmaClient::GetTypeId (void)
+                    UintegerValue (0),
+                    MakeUintegerAccessor (&RdmaClient::m_baseRtt),
+                    MakeUintegerChecker<uint64_t> ())
++    .AddAttribute ("StormBdp",
++               "Path BDP in bytes for STORM",
++               UintegerValue (0),
++               MakeUintegerAccessor (&RdmaClient::m_stormBdpBytes),
++               MakeUintegerChecker<uint64_t> ())
+     .AddAttribute ("StatFlowID",
+                    "Flow ID",
+                    IntegerValue (-1),
+@@ -140,9 +145,10 @@ void RdmaClient::StartApplication (void)
+   // get RDMA driver and add up queue pair
+   Ptr<Node> node = GetNode();
+   Ptr<RdmaDriver> rdma = node->GetObject<RdmaDriver>();
+-  rdma->AddQueuePair(m_size, m_pg, m_sip, m_dip, m_sport, m_dport, m_win, m_baseRtt, m_flow_id);
++  rdma->AddQueuePair(m_size, m_pg, m_sip, m_dip, m_sport, m_dport, m_win, m_baseRtt, m_stormBdpBytes, m_flow_id);
+ }
+
++
+ void RdmaClient::StopApplication ()
+ {
+   NS_LOG_FUNCTION_NOARGS ();
+diff --git a/src/applications/model/rdma-client.h b/src/applications/model/rdma-client.h
+index 7ad9904..e2d55be 100644
+--- a/src/applications/model/rdma-client.h
++++ b/src/applications/model/rdma-client.h
+@@ -73,8 +73,9 @@ private:
+
+   Ipv4Address m_sip, m_dip;
+   uint16_t m_sport, m_dport;
+-  uint32_t m_win; // bound of on-the-fly packets
+-  uint64_t m_baseRtt; // base Rtt
++  uint32_t m_win;
++  uint64_t m_baseRtt;
++  uint64_t m_stormBdpBytes;
+   int32_t m_flow_id;
+ };
+
+diff --git a/src/point-to-point/model/rdma-driver.cc b/src/point-to-point/model/rdma-driver.cc
+index 1b72a98..536909b 100644
+--- a/src/point-to-point/model/rdma-driver.cc
++++ b/src/point-to-point/model/rdma-driver.cc
+@@ -60,8 +60,10 @@ void RdmaDriver::SetRdmaHw(Ptr<RdmaHw> rdma){
+        m_rdma = rdma;
+ }
+
+-void RdmaDriver::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, int32_t flow_id){
+-       m_rdma->AddQueuePair(size, pg, sip, dip, sport, dport, win, baseRtt, flow_id);
++void RdmaDriver::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, uint64_t stormBdpBytes, int32_t flow_id, bool stormTransactionMode) {
++       m_rdma->AddQueuePair(size, pg, sip, dip,
++                     sport, dport, win, baseRtt,
++                     stormBdpBytes, flow_id, stormTransactionMode);
+ }
+
+ void RdmaDriver::QpComplete(Ptr<RdmaQueuePair> q){
+diff --git a/src/point-to-point/model/rdma-driver.h b/src/point-to-point/model/rdma-driver.h
+index 0a6f5c5..cd3ff40 100644
+--- a/src/point-to-point/model/rdma-driver.h
++++ b/src/point-to-point/model/rdma-driver.h
+@@ -33,10 +33,15 @@ public:
+        void SetRdmaHw(Ptr<RdmaHw> rdma);
+
+        // add a queue pair
+-       void AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt, int32_t flow_id);
+-
++       void AddQueuePair(uint64_t size, uint16_t pg,
++                  Ipv4Address _sip, Ipv4Address _dip,
++                  uint16_t _sport, uint16_t _dport,
++                  uint32_t win, uint64_t baseRtt,
++                  uint64_t stormBdpBytes, int32_t flow_id,
++                                 bool stormTransactionMode = false);
++
+        void AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt) {
+-               this->AddQueuePair(size, pg, _sip, _dip, _sport, _dport, win, baseRtt, -1);
++               this->AddQueuePair(size, pg, _sip, _dip, _sport, _dport, win, baseRtt, 0, -1);
+        }
+
+        // callback when qp completes
+diff --git a/src/point-to-point/model/rdma-hw.cc b/src/point-to-point/model/rdma-hw.cc
+index 8a0e73f..ee8a5ff 100644
+--- a/src/point-to-point/model/rdma-hw.cc
++++ b/src/point-to-point/model/rdma-hw.cc
+@@ -6,6 +6,7 @@
+ #include <ns3/udp-header.h>
+
+ #include <climits>
++#include <cstdio>
+
+ #include "cn-header.h"
+ #include "flow-stat-tag.h"
+@@ -182,12 +183,23 @@ Ptr<RdmaQueuePair> RdmaHw::GetQp(uint64_t key) {
+ }
+ void RdmaHw::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip,
+                           uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt,
+-                          int32_t flow_id) {
++                          uint64_t stormBdpBytes, int32_t flow_id,
++                          bool stormTransactionMode) {
+     // create qp
+     Ptr<RdmaQueuePair> qp = CreateObject<RdmaQueuePair>(pg, sip, dip, sport, dport);
+     qp->SetSize(size);
++    // STORM transaction mode
++    qp->m_stormTransactionMode = stormTransactionMode;
++    qp->m_stormPostedBytes = stormTransactionMode ? 0 : size;
+     qp->SetWin(win);
+     qp->SetBaseRtt(baseRtt);
++    qp->m_stormBdpBytes = stormBdpBytes;
++    if (qp->m_stormBdpBytes > 0 && qp->m_size <= qp->m_stormBdpBytes) {
++        qp->m_stormPriority = 1;  // P1
++    }
++    else {
++        qp->m_stormPriority = 0;  // Large flow: not classified yet
++    }
+     qp->SetVarWin(m_var_win);
+     qp->SetFlowId(flow_id);
+     qp->SetTimeout(m_waitAckTimeout);
+@@ -209,6 +221,13 @@ void RdmaHw::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Addre
+     DataRate m_bps = m_nic[nic_idx].dev->GetDataRate();
+     qp->m_rate = m_bps;
+     qp->m_max_rate = m_bps;
++    printf("[STORM] Flow=%d Size=%llu BDP=%llu Priority=%u BaseRTT(ns)=%llu NIC_rate(bps)=%llu\n",
++       flow_id,
++       (unsigned long long)size,
++       (unsigned long long)qp->m_stormBdpBytes,
++       (unsigned int)qp->m_stormPriority,
++       (unsigned long long)baseRtt,
++       (unsigned long long)qp->m_max_rate.GetBitRate());
+     if (m_cc_mode == 1) {
+         qp->mlx.m_targetRate = m_bps;
+     } else if (m_cc_mode == 3) {
+diff --git a/src/point-to-point/model/rdma-hw.h b/src/point-to-point/model/rdma-hw.h
+index 7694bad..e37eb59 100644
+--- a/src/point-to-point/model/rdma-hw.h
++++ b/src/point-to-point/model/rdma-hw.h
+@@ -64,10 +64,11 @@ class RdmaHw : public Object {
+
+     void AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip,
+                       uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt,
+-                      int32_t flow_id);  // add a nw qp (new send)
++                      uint64_t stormBdpBytes, int32_t flow_id,  // add a nw qp (new send)
++                      bool stormTransactionMode = false);
+     void AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip,
+                       uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt) {
+-        this->AddQueuePair(size, pg, _sip, _dip, _sport, _dport, win, baseRtt, -1);
++        this->AddQueuePair(size, pg, _sip, _dip, _sport, _dport, win, baseRtt, 0, -1);
+     }
+
+     /* RxQueuePair */
+diff --git a/src/point-to-point/model/rdma-queue-pair.cc b/src/point-to-point/model/rdma-queue-pair.cc
+index c1fc767..813ff1e 100644
+--- a/src/point-to-point/model/rdma-queue-pair.cc
++++ b/src/point-to-point/model/rdma-queue-pair.cc
+@@ -32,11 +32,15 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
+     sport = _sport;
+     dport = _dport;
+     m_size = 0;
++    m_stormPostedBytes = 0;
++    m_stormTransactionMode = false;
+     snd_nxt = snd_una = 0;
+     m_pg = pg;
+     m_ipid = 0;
+     m_win = 0;
+     m_baseRtt = 0;
++    m_stormBdpBytes = 0;
++    m_stormPriority = 0;
+     m_max_rate = 0;
+     m_var_win = false;
+     m_rate = 0;
+@@ -102,7 +106,12 @@ uint64_t RdmaQueuePair::GetBytesLeft() {
+         }
+     }
+
+-    return m_size >= snd_nxt ? m_size - snd_nxt : 0;
++    uint64_t availableEnd =
++    m_stormTransactionMode ? m_stormPostedBytes : m_size;
++
++    return availableEnd >= snd_nxt
++            ? availableEnd - snd_nxt
++            : 0;
+ }
+
+ uint32_t RdmaQueuePair::GetHash(void) {
+diff --git a/src/point-to-point/model/rdma-queue-pair.h b/src/point-to-point/model/rdma-queue-pair.h
+index d74e6bb..6c59a91 100644
+--- a/src/point-to-point/model/rdma-queue-pair.h
++++ b/src/point-to-point/model/rdma-queue-pair.h
+@@ -9,6 +9,9 @@
+ #include <ns3/object.h>
+ #include <ns3/packet.h>
+ #include <ns3/selective-packet-queue.h>
++#include <ns3/nstime.h>
++
++#include <deque>
+
+ #include <climits> /* for CHAR_BIT */
+ #include <vector>
+@@ -51,17 +54,39 @@ class IrnSackManager {
+     friend std::ostream &operator<<(std::ostream &os, const IrnSackManager &im);
+ };
+
++struct RdmaTransaction {
++    uint64_t transactionId{0};
++
++    // Transaction size and absolute QP sequence boundaries
++    uint64_t size{0};
++    uint64_t startSeq{0};
++    uint64_t endSeq{0};
++
++    // Time at which this transaction entered the queue
++    Time enqueueTime;
++
++    // Transmission and acknowledgment are separate events
++    bool transmissionComplete{false};
++    bool acknowledgmentComplete{false};
++};
++
+ class RdmaQueuePair : public Object {
+    public:
+     Time startTime;
+     Ipv4Address sip, dip;
+     uint16_t sport, dport;
+     uint64_t m_size;
++    uint64_t m_stormPostedBytes;
++    bool m_stormTransactionMode;
++    // STORM logical transaction queue
++    std::deque<RdmaTransaction> m_stormTransactions;
+     uint64_t snd_nxt, snd_una;  // next seq to send, the highest unacked seq
+     uint16_t m_pg;
+     uint16_t m_ipid;
+     uint32_t m_win;       // bound of on-the-fly packets
+     uint64_t m_baseRtt;   // base RTT of this qp
++    uint64_t m_stormBdpBytes;
++    uint8_t m_stormPriority;
+     DataRate m_max_rate;  // max rate
+     bool m_var_win;       // variable window size
+     Time m_nextAvail;     //< Soonest time of next send
+@@ -178,7 +203,9 @@ class RdmaQueuePair : public Object {
+     }
+
+     inline bool CanIrnTransmit(uint32_t mtu) const {
+-        uint64_t len_left = m_size >= snd_nxt ? m_size - snd_nxt : 0;
++    uint64_t availableEnd = m_stormTransactionMode ? m_stormPostedBytes : m_size;
++
++    uint64_t len_left = availableEnd >= snd_nxt ? availableEnd - snd_nxt : 0;
+
+         return !irn.m_enabled ||
+                (GetIrnBytesInFlight() + ((len_left > mtu) ? mtu : len_left)) < irn.m_bdp ||
+(END)
