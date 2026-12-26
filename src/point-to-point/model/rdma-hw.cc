@@ -6,6 +6,7 @@
 #include <ns3/udp-header.h>
 
 #include <climits>
+#include <cstdio>
 
 #include "cn-header.h"
 #include "flow-stat-tag.h"
@@ -182,12 +183,23 @@ Ptr<RdmaQueuePair> RdmaHw::GetQp(uint64_t key) {
 }
 void RdmaHw::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip,
                           uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt,
-                          int32_t flow_id) {
+                          uint64_t stormBdpBytes, int32_t flow_id,
+                          bool stormTransactionMode) {
     // create qp
     Ptr<RdmaQueuePair> qp = CreateObject<RdmaQueuePair>(pg, sip, dip, sport, dport);
     qp->SetSize(size);
+    // STORM transaction mode
+    qp->m_stormTransactionMode = stormTransactionMode;
+    qp->m_stormPostedBytes = stormTransactionMode ? 0 : size;
     qp->SetWin(win);
     qp->SetBaseRtt(baseRtt);
+    qp->m_stormBdpBytes = stormBdpBytes;
+    if (qp->m_stormBdpBytes > 0 && qp->m_size <= qp->m_stormBdpBytes) {
+        qp->m_stormPriority = 1;  // P1
+    } 
+    else {
+        qp->m_stormPriority = 0;  // Large flow: not classified yet
+    }
     qp->SetVarWin(m_var_win);
     qp->SetFlowId(flow_id);
     qp->SetTimeout(m_waitAckTimeout);
@@ -209,6 +221,13 @@ void RdmaHw::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Addre
     DataRate m_bps = m_nic[nic_idx].dev->GetDataRate();
     qp->m_rate = m_bps;
     qp->m_max_rate = m_bps;
+    printf("[STORM] Flow=%d Size=%llu BDP=%llu Priority=%u BaseRTT(ns)=%llu NIC_rate(bps)=%llu\n",
+       flow_id,
+       (unsigned long long)size,
+       (unsigned long long)qp->m_stormBdpBytes,
+       (unsigned int)qp->m_stormPriority,
+       (unsigned long long)baseRtt,
+       (unsigned long long)qp->m_max_rate.GetBitRate());
     if (m_cc_mode == 1) {
         qp->mlx.m_targetRate = m_bps;
     } else if (m_cc_mode == 3) {

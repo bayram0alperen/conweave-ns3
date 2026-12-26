@@ -13,8 +13,8 @@ cecho(){  # source: https://stackoverflow.com/a/53463162/2886168
 cecho "GREEN" "Running RDMA Network Load Balancing Simulations (leaf-spine topology)"
 
 TOPOLOGY="leaf_spine_128_100G_OS2" # or, fat_k8_100G_OS2
-NETLOAD="50" # network load 50%
-RUNTIME="0.01" # 0.1 second (traffic generation)
+NETLOAD="10" # network load 10%
+RUNTIME="0.01" # 0.01 second (traffic generation)
 
 cecho "YELLOW" "\n----------------------------------"
 cecho "YELLOW" "TOPOLOGY: ${TOPOLOGY}" 
@@ -45,3 +45,5 @@ python3 run.py --lb conweave --pfc 0 --irn 1 --simul_time ${RUNTIME} --netload $
 sleep 0.1
 
 cecho "GREEN" "Runing all in parallel. Check the processors running on background!"
+wait
+cecho "GREEN" "All eight simulations have finished!"

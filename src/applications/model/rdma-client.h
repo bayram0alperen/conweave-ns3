@@ -73,8 +73,9 @@ private:
 
   Ipv4Address m_sip, m_dip;
   uint16_t m_sport, m_dport;
-  uint32_t m_win; // bound of on-the-fly packets
-  uint64_t m_baseRtt; // base Rtt
+  uint32_t m_win;
+  uint64_t m_baseRtt;
+  uint64_t m_stormBdpBytes;
   int32_t m_flow_id;
 };
 

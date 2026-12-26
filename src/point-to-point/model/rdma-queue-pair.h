@@ -9,6 +9,9 @@
 #include <ns3/object.h>
 #include <ns3/packet.h>
 #include <ns3/selective-packet-queue.h>
+#include <ns3/nstime.h>
+
+#include <deque>
 
 #include <climits> /* for CHAR_BIT */
 #include <vector>
@@ -51,17 +54,39 @@ class IrnSackManager {
     friend std::ostream &operator<<(std::ostream &os, const IrnSackManager &im);
 };
 
+struct RdmaTransaction {
+    uint64_t transactionId{0};
+
+    // Transaction size and absolute QP sequence boundaries
+    uint64_t size{0};
+    uint64_t startSeq{0};
+    uint64_t endSeq{0};
+
+    // Time at which this transaction entered the queue
+    Time enqueueTime;
+
+    // Transmission and acknowledgment are separate events
+    bool transmissionComplete{false};
+    bool acknowledgmentComplete{false};
+};
+
 class RdmaQueuePair : public Object {
    public:
     Time startTime;
     Ipv4Address sip, dip;
     uint16_t sport, dport;
     uint64_t m_size;
+    uint64_t m_stormPostedBytes;
+    bool m_stormTransactionMode;
+    // STORM logical transaction queue
+    std::deque<RdmaTransaction> m_stormTransactions;
     uint64_t snd_nxt, snd_una;  // next seq to send, the highest unacked seq
     uint16_t m_pg;
     uint16_t m_ipid;
     uint32_t m_win;       // bound of on-the-fly packets
     uint64_t m_baseRtt;   // base RTT of this qp
+    uint64_t m_stormBdpBytes;
+    uint8_t m_stormPriority;
     DataRate m_max_rate;  // max rate
     bool m_var_win;       // variable window size
     Time m_nextAvail;     //< Soonest time of next send
@@ -178,7 +203,9 @@ class RdmaQueuePair : public Object {
     }
 
     inline bool CanIrnTransmit(uint32_t mtu) const {
-        uint64_t len_left = m_size >= snd_nxt ? m_size - snd_nxt : 0;
+    uint64_t availableEnd = m_stormTransactionMode ? m_stormPostedBytes : m_size;
+
+    uint64_t len_left = availableEnd >= snd_nxt ? availableEnd - snd_nxt : 0;
 
         return !irn.m_enabled ||
                (GetIrnBytesInFlight() + ((len_left > mtu) ? mtu : len_left)) < irn.m_bdp ||

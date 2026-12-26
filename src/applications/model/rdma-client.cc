@@ -88,6 +88,11 @@ RdmaClient::GetTypeId (void)
                    UintegerValue (0),
                    MakeUintegerAccessor (&RdmaClient::m_baseRtt),
                    MakeUintegerChecker<uint64_t> ())
+    .AddAttribute ("StormBdp",
+               "Path BDP in bytes for STORM",
+               UintegerValue (0),
+               MakeUintegerAccessor (&RdmaClient::m_stormBdpBytes),
+               MakeUintegerChecker<uint64_t> ())
     .AddAttribute ("StatFlowID",
                    "Flow ID",
                    IntegerValue (-1),
@@ -140,8 +145,9 @@ void RdmaClient::StartApplication (void)
   // get RDMA driver and add up queue pair
   Ptr<Node> node = GetNode();
   Ptr<RdmaDriver> rdma = node->GetObject<RdmaDriver>();
-  rdma->AddQueuePair(m_size, m_pg, m_sip, m_dip, m_sport, m_dport, m_win, m_baseRtt, m_flow_id);
+  rdma->AddQueuePair(m_size, m_pg, m_sip, m_dip, m_sport, m_dport, m_win, m_baseRtt, m_stormBdpBytes, m_flow_id);
 }
+
 
 void RdmaClient::StopApplication ()
 {

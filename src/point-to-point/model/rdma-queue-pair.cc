@@ -32,11 +32,15 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
     sport = _sport;
     dport = _dport;
     m_size = 0;
+    m_stormPostedBytes = 0;
+    m_stormTransactionMode = false;
     snd_nxt = snd_una = 0;
     m_pg = pg;
     m_ipid = 0;
     m_win = 0;
     m_baseRtt = 0;
+    m_stormBdpBytes = 0;
+    m_stormPriority = 0;
     m_max_rate = 0;
     m_var_win = false;
     m_rate = 0;
@@ -102,7 +106,12 @@ uint64_t RdmaQueuePair::GetBytesLeft() {
         }
     }
 
-    return m_size >= snd_nxt ? m_size - snd_nxt : 0;
+    uint64_t availableEnd =
+    m_stormTransactionMode ? m_stormPostedBytes : m_size;
+
+    return availableEnd >= snd_nxt
+            ? availableEnd - snd_nxt
+            : 0;
 }
 
 uint32_t RdmaQueuePair::GetHash(void) {
